@@ -7,15 +7,14 @@ from urllib3.util.retry import Retry
 
 DATA_FILE = "data.json"
 
-SSE_ETFS = {
-    "sz50": "510050",   # 华夏上证50ETF
-    "hs300": "510300",  # 华泰柏瑞沪深300ETF
-    "zz500": "510500",  # 南方中证500ETF
-    "zz1000": "512100", # 南方中证1000ETF
-    "kc50": "588000",   # 华夏科创50ETF
-}
-SZSE_ETFS = {
-    "cyb": "159915",    # 易方达创业板ETF
+# 6只核心宽基ETF（secid: 1=上交所, 0=深交所）
+ETFS = {
+    "sz50":   {"code": "510050", "secid": "1.510050", "tx": "sh510050"},
+    "hs300":  {"code": "510300", "secid": "1.510300", "tx": "sh510300"},
+    "zz500":  {"code": "510500", "secid": "1.510500", "tx": "sh510500"},
+    "zz1000": {"code": "512100", "secid": "1.512100", "tx": "sh512100"},
+    "cyb":    {"code": "159915", "secid": "0.159915", "tx": "sz159915"},
+    "kc50":   {"code": "588000", "secid": "1.588000", "tx": "sh588000"},
 }
 
 INDEX_CODES = {
@@ -31,8 +30,8 @@ INDEX_CODES = {
 def make_session():
     s = requests.Session()
     retry = Retry(
-        total=4,
-        backoff_factor=1.5,
+        total=3,
+        backoff_factor=1.2,
         status_forcelist=[429, 500, 502, 503, 504],
         allowed_methods=["GET"],
     )
@@ -42,70 +41,65 @@ def make_session():
     s.headers.update({
         "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36",
         "Accept": "application/json, text/plain, */*",
-        "Connection": "keep-alive",
     })
     return s
 
 SESSION = make_session()
 
-def fetch_sse_shares():
-    print("[Step 1/3] 正在拉取上交所 5 只 ETF 官方份额...")
-    url = "https://query.sse.com.cn/commonQuery.do"
-    params = {
-        "isPagination": "false",
-        "sqlId": "COMMON_SSE_ZQPZ_ETFZL_XXPL_ETFGM_SEARCH_L",
-        "STAT_DATE": "",
-    }
-    headers = {"Referer": "https://www.sse.com.cn/"}
-    resp = SESSION.get(url, params=params, headers=headers, timeout=25)
-    resp.raise_for_status()
-    rows = resp.json().get("result", [])
-
+def fetch_shares_eastmoney():
+    """主源：东方财富单只轻量接口获取最新总份额（单位：亿份）"""
+    print("[Step 1/2] 正在通过东方财富轻量接口拉取 6 只 ETF 份额...")
     shares = {}
-    trade_date = None
-    code_to_key = {v: k for k, v in SSE_ETFS.items()}
+    url = "https://push2.eastmoney.com/api/qt/stock/get"
+    for key, info in ETFS.items():
+        try:
+            params = {
+                "secid": info["secid"],
+                "fields": "f57,f58,f84,f85",
+            }
+            resp = SESSION.get(url, params=params, timeout=15)
+            resp.raise_for_status()
+            data = resp.json().get("data") or {}
+            # f84 为总份额（份），f85 为流通份额（份）
+            raw = data.get("f84") or data.get("f85")
+            if raw and isinstance(raw, (int, float)) and raw > 0:
+                shares[key] = round(float(raw) / 1e8, 2)
+                print(f"  -> {key} ({info['code']}): {shares[key]} 亿份")
+        except Exception as e:
+            print(f"  -> [Warn] 东方财富 {key} 拉取失败: {e}")
+    return shares
 
-    for row in rows:
-        code = str(row.get("SEC_CODE", "")).strip()
-        if code in code_to_key:
-            key = code_to_key[code]
-            shares[key] = round(float(row.get("TOT_VOL", 0)) / 10000.0, 2)
-            if not trade_date and row.get("STAT_DATE"):
-                d = str(row["STAT_DATE"]).strip()
-                trade_date = f"{d[:4]}-{d[4:6]}-{d[6:8]}" if len(d) == 8 else d
-
-    print(f"  -> 上交所拉取完成 ({trade_date}): {shares}")
-    return trade_date, shares
-
-def fetch_szse_shares():
-    print("[Step 2/3] 正在拉取深交所创业板 ETF 官方份额...")
-    url = "https://www.szse.cn/api/report/ShowReport/data"
-    params = {
-        "SHOWTYPE": "JSON",
-        "CATALOGID": "1945",
-        "TABKEY": "tab1",
-        "txtQueryKeyAndCode": "159915",
-    }
-    headers = {"Referer": "https://www.szse.cn/market/product/list/etfList/index.html"}
-    resp = SESSION.get(url, params=params, headers=headers, timeout=25)
-    resp.raise_for_status()
-    data = resp.json()
-
+def fetch_shares_jisilu(missing_keys):
+    """备用源：集思录 ETF 列表兜底补齐缺失份额"""
+    if not missing_keys:
+        return {}
+    print(f"[Backup] 尝试通过集思录补齐缺失份额: {missing_keys}")
     shares = {}
-    for block in data:
-        for row in block.get("data", []):
-            if str(row.get("zqdm", "")).strip() == "159915":
-                raw = str(row.get("dqgm", "0")).replace(",", "").strip()
-                shares["cyb"] = round(float(raw) / 1e8, 2)
-                print(f"  -> 深交所拉取完成: {shares}")
-                return shares
-    print("  -> [Warn] 深交所未返回 159915 数据")
+    code_to_key = {info["code"]: k for k, info in ETFS.items() if k in missing_keys}
+    try:
+        url = "https://www.jisilu.cn/data/etf/etf_list/"
+        headers = {"Referer": "https://www.jisilu.cn/data/etf/"}
+        resp = SESSION.get(url, headers=headers, timeout=20)
+        resp.raise_for_status()
+        rows = resp.json().get("rows", [])
+        for r in rows:
+            cell = r.get("cell", {})
+            code = str(cell.get("fund_id", "")).strip()
+            if code in code_to_key:
+                # 集思录 amount 单位为“万份”，除以 10000 转为“亿份”
+                amt = cell.get("amount")
+                if amt:
+                    val = round(float(str(amt).replace(",", "")) / 10000.0, 2)
+                    shares[code_to_key[code]] = val
+                    print(f"  -> [集思录] {code_to_key[code]} ({code}): {val} 亿份")
+    except Exception as e:
+        print(f"  -> [Warn] 集思录兜底失败: {e}")
     return shares
 
 def fetch_quotes_tencent():
-    print("[Step 3/3] 正在通过腾讯财经拉取 ETF 价格与 7 大指数...")
-    etf_map = {f"sh{v}": k for k, v in SSE_ETFS.items()}
-    etf_map.update({f"sz{v}": k for k, v in SZSE_ETFS.items()})
+    """通过腾讯财经拉取 6 只 ETF 最新价与 7 大指数点位"""
+    print("[Step 2/2] 正在通过腾讯财经拉取 ETF 价格与 7 大指数...")
+    etf_map = {info["tx"]: k for k, info in ETFS.items()}
     idx_map = {v: k for k, v in INDEX_CODES.items()}
 
     all_symbols = list(etf_map.keys()) + list(idx_map.keys())
@@ -116,44 +110,52 @@ def fetch_quotes_tencent():
 
     prices = {}
     indices = {}
+    trade_date = None
+
     for line in resp.text.strip().splitlines():
         if "=" not in line:
             continue
         left, right = line.split("=", 1)
         sym = left.replace("v_", "").strip()
         parts = right.strip().strip(';').strip('"').split("~")
-        if len(parts) < 4 or not parts[3]:
+        if len(parts) < 31 or not parts[3]:
             continue
         val = float(parts[3])
         if sym in etf_map:
             prices[etf_map[sym]] = round(val, 4)
         elif sym in idx_map:
             indices[idx_map[sym]] = round(val, 2)
+            # 从指数行情第 30 位提取真实交易日期 (YYYYMMDDHHMMSS)
+            if not trade_date and len(parts[30]) >= 8 and parts[30][:8].isdigit():
+                d = parts[30][:8]
+                trade_date = f"{d[:4]}-{d[4:6]}-{d[6:8]}"
 
-    print(f"  -> 价格: {prices}")
+    print(f"  -> 交易日: {trade_date} | 价格: {prices}")
     print(f"  -> 指数: {indices}")
-    return prices, indices
+    return trade_date, prices, indices
 
 def load_existing():
     if os.path.exists(DATA_FILE):
         with open(DATA_FILE, "r", encoding="utf-8") as f:
             return json.load(f)
-    return {"updatedAt": "", "source": "SSE/SZSE + Tencent", "records": []}
+    return {"updatedAt": "", "source": "Eastmoney/Jisilu + Tencent", "records": []}
 
 def main():
-    trade_date, sse_shares = fetch_sse_shares()
-    szse_shares = fetch_szse_shares()
-    shares = {**sse_shares, **szse_shares}
+    shares = fetch_shares_eastmoney()
+    missing = [k for k in ETFS.keys() if k not in shares]
+    if missing:
+        shares.update(fetch_shares_jisilu(missing))
 
     if not shares:
-        raise RuntimeError("未能获取到任何 ETF 份额数据。")
+        raise RuntimeError("主源与备用源均未能获取到 ETF 份额，请检查日志。")
 
+    trade_date, prices, indices = fetch_quotes_tencent()
     if not trade_date:
-        trade_date = datetime.date.today().strftime("%Y-%m-%d")
+        # 使用北京时间当天作为兜底
+        beijing_now = datetime.datetime.utcnow() + datetime.timedelta(hours=8)
+        trade_date = beijing_now.strftime("%Y-%m-%d")
 
-    prices, indices = fetch_quotes_tencent()
     total_shares = round(sum(shares.values()), 2)
-
     record = {
         "date": trade_date,
         "shares": shares,
@@ -168,7 +170,7 @@ def main():
     records.sort(key=lambda x: x["date"])
 
     db["updatedAt"] = datetime.datetime.utcnow().strftime("%Y-%m-%dT%H:%M:%SZ")
-    db["source"] = "SSE/SZSE Official + Tencent"
+    db["source"] = "Eastmoney/Jisilu + Tencent"
     db["records"] = records
 
     with open(DATA_FILE, "w", encoding="utf-8") as f:
