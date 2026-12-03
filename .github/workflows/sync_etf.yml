@@ -1,0 +1,7 @@
+etf-tracker/
+├── index.html                        # 把上一轮生成的网页代码保存为 index.html 上传
+├── scripts/
+│   └── fetch_etf.py                  # 在小程序「口径」页一键复制粘贴
+└── .github/
+    └── workflows/
+        └── sync_etf.yml              # 在小程序「口径」页一键复制粘贴
