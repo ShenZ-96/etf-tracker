@@ -1,7 +1,38 @@
-etf-tracker/
-├── index.html                        # 把上一轮生成的网页代码保存为 index.html 上传
-├── scripts/
-│   └── fetch_etf.py                  # 在小程序「口径」页一键复制粘贴
-└── .github/
-    └── workflows/
-        └── sync_etf.yml              # 在小程序「口径」页一键复制粘贴
+name: Sync National Team ETF Data
+
+on:
+  schedule:
+    - cron: '15 1 * * 1-5'   # 每个交易日 北京时间 09:15 (UTC 01:15)
+    - cron: '0 13 * * 1-5'   # 每个交易日 北京时间 21:00 (UTC 13:00)
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  sync:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+
+      - name: Install dependencies
+        run: |
+          python -m pip install --upgrade pip
+          pip install requests akshare pandas
+
+      - name: Fetch real ETF & index data
+        run: python scripts/fetch_etf.py
+
+      - name: Commit and push data.json
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "github-actions[bot]@users.noreply.github.com"
+          git add data.json
+          git diff --staged --quiet || git commit -m "chore: update real ETF data $(date +'%Y-%m-%d')"
+          git push
