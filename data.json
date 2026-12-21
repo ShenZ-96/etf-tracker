@@ -1,5 +1,5 @@
 {
-  "updatedAt": "2026-12-21T07:12:24Z",
+  "updatedAt": "2026-12-21T21:22:42Z",
   "source": "Real Daily Fetch + 1Y Estimated Share Baseline",
   "records": [
     {
@@ -7774,14 +7774,14 @@
     {
       "date": "2026-12-21",
       "shares": {
-        "sz50": 251.92,
+        "sz50": 250.07,
         "hs300": 634.9,
         "zz500": 145.69,
         "zz1000": 325.69,
-        "cyb": 632.74,
-        "kc50": 1057.59
+        "cyb": 626.54,
+        "kc50": 1059.84
       },
-      "totalShares": 3048.53,
+      "totalShares": 3042.73,
       "prices": {
         "sz50": 2.843,
         "hs300": 4.065,
